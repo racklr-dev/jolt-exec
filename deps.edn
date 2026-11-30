@@ -1,2 +1,2 @@
-{:paths ["src"]
+{:jolt/min-version "0.8.32" :paths ["src"]
  :jolt/guest-deps {:shared-libs ["libncurses.so.6" "libtinfo.so.6" "libuuid.so.1"]}}
