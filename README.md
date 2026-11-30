@@ -7,7 +7,7 @@ handshake per call.
 
 ## Requirements
 
-- [jolt](https://github.com/jolt-lang/jolt) 0.8.28+ (to build the daemon and
+- [jolt](https://github.com/jolt-lang/jolt) 0.8.32+ (to build the daemon and
   run the tests)
 - A glibc guest for the daemon binary (distroless/debian images work; alpine
   musl does not)
