@@ -1,2 +1,5 @@
-{:jolt/min-version "0.8.34" :paths ["src"]
- :jolt/guest-deps {:shared-libs ["libncurses.so.6" "libtinfo.so.6" "libuuid.so.1"]}}
+{
+ :jolt/min-version "0.8.34"
+ :paths ["src"]
+ :jolt/guest-deps {:shared-libs ["libncurses.so.6" "libtinfo.so.6" "libuuid.so.1"]}
+ :tasks {test "bash test/run-tests.sh"}}
