@@ -16,4 +16,5 @@ jobs:
           sleep 2
           jolt run test/client_test.clj
           jolt run test/latency_test.clj
+          jolt run test/stream_test.clj
           kill $DAEMON_PID
