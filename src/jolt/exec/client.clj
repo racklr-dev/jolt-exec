@@ -54,6 +54,63 @@
   ^String [^String s]
   (.encodeToString (Base64/getEncoder) (.getBytes s "UTF-8")))
 
+(defn open-session-on
+  "Build a multiplexed streaming session over ANY byte transport: `in`/`out`
+  are the connection's read/write streams and `close!` is a zero-arg fn that
+  closes the transport — closing it must wake the demux reader, which then
+  tears down every stream. open-session (TCP) is this over a Socket;
+  jolt-microvm's vsock transport passes streams over a unix fd. Returns the
+  session handle documented on open-session, minus :conn (the transport's own
+  handle, if any, stays with the caller)."
+  [in out close!]
+  (let [streams (atom {})
+        next-id (atom 0)
+        closed? (atom false)
+        send! (fn [line]
+                (locking out
+                  (.write out line)
+                  (.newLine out)
+                  (.flush out)))
+        deliver! (fn [st qkey cbkey payload]
+                   (let [q (get st qkey)]
+                     (.put q payload)
+                     (when-let [cb (get st cbkey)]
+                       (try (cb payload) (catch Exception _ nil)))))
+        reader (future
+                (try
+                  (loop []
+                    (when-let [line (.readLine in)]
+                      (when-let [ev (proto/event line)]
+                        (when-let [st (get @streams (:stream-id ev))]
+                          (case (:type ev)
+                            "start" nil
+                            "stdout" (deliver! st :stdout-q :on-stdout (:data ev))
+                            "stderr" (deliver! st :stderr-q :on-stderr (:data ev))
+                            "exit" (do
+                                     (.put (:exit-q st) (:exit ev))
+                                     (when-let [cb (:on-exit st)]
+                                       (try (cb (:exit ev))
+                                            (catch Exception _ nil))))
+                            nil)))
+                    (recur)))
+                  (catch Exception _ nil)
+                  (finally
+                    ;; wake every waiting consumer exactly once
+                    (doseq [st (vals @streams)]
+                      (.put (:stdout-q st) :conn-closed)
+                      (.put (:stderr-q st) :conn-closed)
+                      (.put (:exit-q st) nil)))))]
+    {:out out
+     :streams streams
+     :next-id next-id
+     :closed? closed?
+     :send! send!
+     :reader reader
+     :close-session! (fn []
+                       (reset! closed? true)
+                       (try (close!) (catch Exception _ nil))
+                       @reader)}))
+
 (defn open-session
   "Open one multiplexed streaming session to the daemon. Returns a session
   handle:
@@ -74,56 +131,10 @@
   ([port] (open-session "127.0.0.1" port))
   ([host port]
    (let [s (Socket. host port)
-         in (BufferedReader. (InputStreamReader. (.getInputStream s)))
-         out (BufferedWriter. (OutputStreamWriter. (.getOutputStream s)))
-         streams (atom {})
-         next-id (atom 0)
-         closed? (atom false)
-         send! (fn [line]
-                 (locking out
-                   (.write out line)
-                   (.newLine out)
-                   (.flush out)))
-         deliver! (fn [st qkey cbkey payload]
-                    (let [q (get st qkey)]
-                      (.put q payload)
-                      (when-let [cb (get st cbkey)]
-                        (try (cb payload) (catch Exception _ nil)))))
-         reader (future
-                  (try
-                    (loop []
-                      (when-let [line (.readLine in)]
-                        (when-let [ev (proto/event line)]
-                          (when-let [st (get @streams (:stream-id ev))]
-                            (case (:type ev)
-                              "start" nil
-                              "stdout" (deliver! st :stdout-q :on-stdout (:data ev))
-                              "stderr" (deliver! st :stderr-q :on-stderr (:data ev))
-                              "exit" (do
-                                       (.put (:exit-q st) (:exit ev))
-                                       (when-let [cb (:on-exit st)]
-                                         (try (cb (:exit ev))
-                                              (catch Exception _ nil))))
-                              nil)))
-                        (recur)))
-                    (catch Exception _ nil)
-                    (finally
-                      ;; wake every waiting consumer exactly once
-                      (doseq [st (vals @streams)]
-                        (.put (:stdout-q st) :conn-closed)
-                        (.put (:stderr-q st) :conn-closed)
-                        (.put (:exit-q st) nil)))))]
-     {:conn s
-      :out out
-      :streams streams
-      :next-id next-id
-      :closed? closed?
-      :send! send!
-      :reader reader
-      :close-session! (fn []
-                        (reset! closed? true)
-                        (try (.close s) (catch Exception _ nil))
-                        @reader)})))
+         h (open-session-on (BufferedReader. (InputStreamReader. (.getInputStream s)))
+                            (BufferedWriter. (OutputStreamWriter. (.getOutputStream s)))
+                            #(.close s))]
+     (assoc h :conn s))))
 
 (defn close-session!
   "Close an open session: closes the socket (waking the demux reader, which
